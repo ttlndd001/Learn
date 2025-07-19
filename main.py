@@ -1,8 +1,11 @@
 import csv
 import re
+import zipfile
 
 import pandas as pd
 import json
+
+from telebot import apihelper
 
 from keep_alive import keep_alive
 
@@ -16,14 +19,23 @@ from gtts import gTTS
 from collections import defaultdict, deque
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
 from googletrans import Translator
+#for handle_all_messages
 
 translator = Translator()
+
+# 🔑 BẬT middleware TRƯỚC KHI tạo bot
+apihelper.ENABLE_MIDDLEWARE = True
+
 
 API_KEY = os.getenv("B_API")
 bot = telebot.TeleBot(API_KEY)
 
 # Dữ liệu người dùng
 user_data = {}
+
+
+upload_mode = {}  # Ghi nhớ người dùng đang chuẩn bị upload loại nào
+
 
 # --- Global variables ---
 dict_folder = "dict"
@@ -40,6 +52,251 @@ user_test_data_race = {}  # {user_id: {"index": int, "score": int, "questions": 
 
 # Bộ nhớ tạm giữ trạng thái làm bài cho từng người dùng
 user_sessions_race = {}
+
+
+
+ADMIN_KEY =  os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
+
+#ghi lại user_id
+recorded_user_ids = set()
+
+
+#Test idiom
+#
+#
+#
+
+# Tải dữ liệu idioms
+IDIOMS = []
+with open('idioms.tsv', encoding='utf-8') as f:
+    reader = csv.DictReader(f, delimiter='\t')
+    for row in reader:
+        row['idiom_id'] = int(row['idiom_id'])
+        IDIOMS.append(row)
+
+# Trạng thái kiểm tra của từng user
+user_state_idiom = {}
+
+# Lệnh /testidiom hoặc /testidiom 20-30
+@bot.message_handler(commands=['testidiom'])
+def handle_testidiom_command_idiom(message):
+    user_id = message.from_user.id
+    text = message.text.strip()
+
+    # Lấy khoảng dòng nếu có
+    if ' ' in text:
+        try:
+            range_part = text.split(' ')[1]
+            start, end = map(int, range_part.split('-'))
+            filtered = [r for r in IDIOMS if start <= r['idiom_id'] <= end]
+        except:
+            bot.reply_to(message, "❗ Cú pháp không hợp lệ. Dùng /testidiom hoặc /testidiom 20-30")
+            return
+    else:
+        filtered = IDIOMS
+
+    if not filtered:
+        bot.reply_to(message, "❗ Không tìm thấy idiom nào trong khoảng.")
+        return
+
+    # Tạo phiên kiểm tra
+    random.shuffle(filtered)
+    user_state_idiom[user_id] = {
+        'questions': filtered,
+        'index': 0,
+        'score': 0,
+        'wrong': 0
+    }
+
+    send_question_idiom(message.chat.id, user_id)
+
+
+
+def send_question_idiom(chat_id, user_id):
+    state = user_state_idiom[user_id]
+    if state['index'] >= len(state['questions']):
+        total = state['score'] + state['wrong']
+        rate = round(state['score'] / total * 100) if total > 0 else 0
+        bot.send_message(chat_id, f"✅ Hoàn thành!\nĐúng: {state['score']}, Sai: {state['wrong']}, Tỷ lệ: {rate}%")
+        del user_state_idiom[user_id]
+        return
+
+    q = state['questions'][state['index']]
+    correct_idiom = q['Idiom']
+
+    # Lấy 3 lựa chọn sai
+    distractors = [item['Idiom'] for item in random.sample(
+        [i for i in IDIOMS if i['Idiom'] != correct_idiom], 3)]
+    options = distractors + [correct_idiom]
+    random.shuffle(options)
+
+    markup = InlineKeyboardMarkup()
+    for opt in options:
+        markup.add(InlineKeyboardButton(opt, callback_data=f"idiom_{user_id}_{opt}"))
+
+    # Escape markdown trong câu hỏi
+    question_text = escape_markdown(q['Question'])
+
+    bot.send_message(chat_id,
+                     f"*ID:* {escape_markdown(q['idiom_id'])}\n*Question:* {question_text}",
+                     parse_mode="Markdown",
+                     reply_markup=markup)
+
+
+# Hàm escape Markdown
+def escape_markdown(text):
+    """
+    Escape các ký tự đặc biệt để tránh lỗi Markdown.
+    Nếu text không phải chuỗi, chuyển thành chuỗi.
+    """
+    if not isinstance(text, str):
+        text = str(text) if text is not None else ""
+    return re.sub(r'([_*\[\]()~`>#+=|{}.!-])', r'\\\1', text)
+
+# Xử lý khi người dùng chọn đáp án
+@bot.callback_query_handler(func=lambda call: call.data.startswith("idiom_"))
+def handle_answer_callback_idiom(call):
+    _, user_id_str, chosen = call.data.split('_', 2)
+    user_id = int(user_id_str)
+
+    if call.from_user.id != user_id or user_id not in user_state_idiom:
+        bot.answer_callback_query(call.id, "⛔ Đây không phải phiên test của bạn!")
+        return
+
+    state = user_state_idiom[user_id]
+    q = state['questions'][state['index']]
+    correct = q['Idiom']
+
+    result = "✅ Đúng!" if chosen == correct else "❌ Sai!"
+    if chosen == correct:
+        state['score'] += 1
+    else:
+        state['wrong'] += 1
+
+    total = state['score'] + state['wrong']
+    rate = round(state['score'] / total * 100) if total > 0 else 0
+
+    reply = (
+        f"{result}\n"
+        f"*Đáp án đúng:* {escape_markdown(correct)}\n"
+        f"*Bạn chọn:* {escape_markdown(chosen)}\n"
+        f"*Ví dụ:* {escape_markdown(q['Examples'])}\n"
+        f"*Định nghĩa:* {escape_markdown(q['Definition'])}\n\n"
+        f"🎯 Đúng: {state['score']} | ❌ Sai: {state['wrong']} | Tỷ lệ: {rate}%"
+    )
+
+    bot.edit_message_reply_markup(chat_id=call.message.chat.id,
+                                  message_id=call.message.message_id,
+                                  reply_markup=None)
+    bot.send_message(call.message.chat.id, reply, parse_mode="Markdown")
+
+    state['index'] += 1
+    send_question_idiom(call.message.chat.id, user_id)
+
+#
+#
+#
+
+
+# Tải user đã ghi sẵn (nếu có)
+try:
+    with open("user_ids.txt", "r", encoding="utf-8") as f:
+        for line in f:
+            user_id = line.strip().split(",")[0]
+            if user_id.isdigit():
+                recorded_user_ids.add(int(user_id))
+except FileNotFoundError:
+    pass
+
+# 🧠 MIDDLEWARE: xử lý trước khi đi vào bất kỳ handler nào
+@bot.middleware_handler(update_types=['message'])
+def log_user_id(bot_instance, message):
+    user_id = message.from_user.id
+    username = message.from_user.username or "(no username)"
+
+    if user_id not in recorded_user_ids:
+        recorded_user_ids.add(user_id)
+        with open("user_ids.txt", "a", encoding="utf-8") as f:
+            f.write(f"{user_id},{username}\n")
+        print(f"📥 Ghi nhận user mới: {user_id} ({username})")
+
+
+
+
+# đây là các lệnh quản trị 0 1 2
+#
+#
+#
+@bot.message_handler(commands=['noti'])
+def handle_noti(message):
+    args = message.text.split(" ", 3)  # tách thành tối đa 4 phần
+
+    if len(args) < 3:
+        bot.reply_to(message, "❗ Cú pháp không hợp lệ. Dạng đúng: /noti <key> <mode> [message]")
+        return
+
+    input_key, mode = args[1], args[2]
+
+    if input_key != ADMIN_KEY:
+        bot.reply_to(message, "❌ Sai key bảo mật.")
+        return
+
+    if mode == "0":
+        if len(args) < 4:
+            bot.reply_to(message, "❗ Thiếu nội dung tin nhắn để gửi.")
+            return
+        text_to_send = args[3]
+        success = 0
+        for user_id in user_dicts.keys():
+            try:
+                bot.send_message(user_id, text_to_send)
+                success += 1
+            except Exception as e:
+                print(f"Không gửi được đến {user_id}: {e}")
+        bot.reply_to(message, f"✅ Đã gửi tin nhắn đến {success} người dùng.")
+
+    elif mode == "1":
+        try:
+            with open("user_ids.txt", "rb") as f:
+                bot.send_document(message.chat.id, f)
+            bot.reply_to(message, "📄 File danh sách người dùng đã được gửi.")
+        except FileNotFoundError:
+            bot.reply_to(message, "⚠️ Chưa có người dùng nào được ghi nhận.")
+
+
+
+    elif mode == "2":
+
+        sent_users = []  # Danh sách UID đã gửi thành công
+
+        zip_filename = "all_user_dicts.zip"
+
+        with zipfile.ZipFile(zip_filename, 'w') as zipf:
+            for user_id, word_list in user_dicts.items():
+                try:
+                    filename = f"user_dict_{user_id}.txt"
+                    with open(filename, "w", encoding="utf-8") as f:
+                        for word, mean in word_list:
+                            f.write(f"{word}|{mean}\n")
+
+                    zipf.write(filename)  # Thêm vào file zip
+                    with open(filename, "rb") as f:
+                        bot.send_document(user_id, f)
+                    os.remove(filename)
+                    sent_users.append(str(user_id))
+                except Exception as e:
+                    print(f"Không gửi được file cho {user_id}: {e}")
+        # Gửi file zip cho người gửi yêu cầu
+        try:
+            with open(zip_filename, "rb") as f:
+                bot.send_document(message.chat.id, f)
+            os.remove(zip_filename)
+        except Exception as e:
+            print(f"❌ Không thể gửi file ZIP: {e}")
+    else:
+        bot.reply_to(message, "❗ Mã lệnh không hợp lệ. Dùng 0 (gửi tin nhắn), 1 (xem user_id), 2 (gửi file dict).")
+
+
 
 def load_race_files_race(level_folder_race):
     """
@@ -197,6 +454,9 @@ def upload_dict_command_race(message):
     """
     Lệnh /upload: Hướng dẫn người dùng gửi file từ điển cá nhân.
     """
+    user_id = message.from_user.id
+    upload_mode[user_id] = "dict"
+
     bot.reply_to(message, "📥 Hãy gửi file .txt chứa bộ từ điển của bạn.\n"
                           "Mỗi dòng phải có dạng: `từ|nghĩa`\n"
                           "Ví dụ:\n"
@@ -211,47 +471,105 @@ os.makedirs(UPLOAD_FOLDER_race, exist_ok=True)
 # Lưu đường dẫn file người dùng
 user_file_path = {}
 
-
-
-
+#lưu tạm cho nút có không
+temp_uploaded_dict = {}  # user_id: [(word, mean)]
 
 @bot.message_handler(content_types=['document'])
 def handle_uploaded_file_race(message):
     """
     Nhận file người dùng upload và xử lý:
-    - Lưu lại file .txt
-    - Xóa file cũ nếu có
-    - Tự động dùng file vừa upload làm từ điển chính
+    - Phân loại: từ điển hoặc bộ câu hỏi tùy theo upload_mode
+    - Lưu file .txt, xóa file cũ nếu có
+    - Cập nhật thông tin tương ứng
     """
     user_id = message.from_user.id
     file_info = bot.get_file(message.document.file_id)
+    mode = upload_mode.get(user_id)
+
+    if not mode:
+        bot.reply_to(message, "⚠️ Hãy dùng lệnh /upload dict hoặc /upload quiz trước khi gửi file.")
+        return
 
     # Kiểm tra định dạng file
     if not file_info.file_path.endswith(".txt"):
         bot.reply_to(message, "❌ File phải có định dạng .txt")
         return
 
-    # Xóa file cũ nếu có
-    if user_id in user_file_path:
-        try:
-            os.remove(user_file_path[user_id])
-        except Exception:
-            pass  # Không cần thông báo nếu lỗi
+    # Xác định loại file và đường dẫn lưu
+    if mode == "dict":
+        filename = f"user_{user_id}.txt"
+        save_path = os.path.join(UPLOAD_FOLDER_race, filename)
 
-    # Tải file mới
-    downloaded_file = bot.download_file(file_info.file_path)
-    save_path = os.path.join(UPLOAD_FOLDER_race, f"user_{user_id}.txt")
+        # Xóa file từ điển cũ nếu có
+        if user_id in user_file_path:
+            try:
+                os.remove(user_file_path[user_id])
+            except Exception:
+                pass
 
-    with open(save_path, 'wb') as f:
-        f.write(downloaded_file)
-
-    # Ghi nhận file người dùng và cập nhật dict hiện tại
-    user_file_path[user_id] = save_path
-    current_dicts[user_id] = save_path
-    dict_names[user_id] = f"user_{user_id}.txt"
+        # Tải file mới và cập nhật
+        downloaded_file = bot.download_file(file_info.file_path)
+        with open(save_path, 'wb') as f:
+            f.write(downloaded_file)
 
 
-    bot.reply_to(message, "✅ Đã nhận file và sử dụng làm từ điển chính!")
+        user_file_path[user_id] = save_path
+        current_dicts[user_id] = load_dict(save_path)
+        dict_names[user_id] = filename
+        bot.reply_to(message, "✅ Đã nhận file và sử dụng làm từ điển chính!")
+
+        # Tải file mới và cập nhật
+        downloaded_file = bot.download_file(file_info.file_path)
+        with open(save_path, 'wb') as f:
+            f.write(downloaded_file)
+
+
+        # Lưu tạm để xử lý sau khi người dùng chọn "Có / Không"
+        temp_uploaded_dict[user_id] = load_dict(save_path)
+
+        # Gửi 2 nút Có / Không
+        markup = InlineKeyboardMarkup()
+        markup.add(
+            InlineKeyboardButton("✅ Có", callback_data=f"merge_dict_yes_{user_id}"),
+            InlineKeyboardButton("❌ Không", callback_data=f"merge_dict_no_{user_id}")
+        )
+        bot.send_message(user_id,
+                         "📥 File từ điển đã được đọc.\nBạn có muốn GỘP nội dung vào danh sách hiện tại không?",
+                         reply_markup=markup)
+
+        bot.reply_to(message, "✅ Đã nhận file và sử dụng làm bộ câu hỏi!")
+
+    else:
+        bot.reply_to(message, "⚠️ Chế độ upload không hợp lệ. Dùng /upload dict hoặc /upload quiz.")
+
+    # Xóa chế độ upload sau khi xử lý xong
+    upload_mode.pop(user_id, None)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("merge_dict_"))
+def handle_merge_dict_response(call):
+    """
+    Xử lý khi người dùng chọn Có hoặc Không sau khi upload file từ điển
+    """
+    user_id = call.from_user.id
+    choice = call.data.split("_")[2]
+
+    if user_id not in temp_uploaded_dict:
+        bot.answer_callback_query(call.id, "❌ Không tìm thấy dữ liệu đã upload.")
+        return
+
+    if choice == "yes":
+        uploaded = temp_uploaded_dict.pop(user_id)
+        user_dicts[user_id].extend(uploaded)
+        bot.edit_message_text(chat_id=call.message.chat.id,
+                              message_id=call.message.message_id,
+                              text=f"✅ Đã gộp {len(uploaded)} từ vào từ điển hiện tại.")
+    else:
+        temp_uploaded_dict.pop(user_id)
+        bot.edit_message_text(chat_id=call.message.chat.id,
+                              message_id=call.message.message_id,
+                              text="❌ Đã bỏ qua việc gộp từ điển.")
+
+
 @bot.message_handler(commands=['t'])
 def translate_text(message):
     raw_text = message.text[3:].strip()
@@ -641,6 +959,15 @@ def handle_help(message):
 - `/test 25-35` → Làm 10 câu từ dòng 25–35  
 - Trộn đáp án, hiển thị kết quả sau mỗi câu  
 - Thống kê tổng số đúng/sai, tỉ lệ %
+───────────────────
+"`/testidiom` – Kiểm tra toàn bộ idioms.\n"
+"`/testidiom 20-30` – Kiểm tra idioms từ ID 20 đến 30.\n\n"
+"📌 Trong quá trình làm bài:\n"
+"- Mỗi câu sẽ có 4 lựa chọn, chọn đúng idiom phù hợp với câu hỏi.\n"
+"- Sau khi hoàn thành, hệ thống sẽ hiển thị kết quả đúng/sai và tỷ lệ phần trăm.\n\n"
+"👉 Ví dụ:\n"
+"`/testidiom`\n"
+"`/testidiom 12-25`"
 
 ───────────────────
 🎧 *ÂM THANH*  
