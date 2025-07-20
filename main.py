@@ -27,7 +27,7 @@ translator = Translator()
 apihelper.ENABLE_MIDDLEWARE = True
 
 
-API_KEY = os.getenv("B_API")
+API_KEY =os.getenv("B_API")
 bot = telebot.TeleBot(API_KEY)
 
 # Dữ liệu người dùng
@@ -55,7 +55,7 @@ user_sessions_race = {}
 
 
 
-ADMIN_KEY = os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
+ADMIN_KEY =os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
 
 #ghi lại user_id
 recorded_user_ids = set()
