@@ -55,7 +55,7 @@ user_sessions_race = {}
 
 
 
-ADMIN_KEY =  os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
+ADMIN_KEY = os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
 
 #ghi lại user_id
 recorded_user_ids = set()
@@ -65,6 +65,41 @@ recorded_user_ids = set()
 #
 #
 #
+
+# Đường dẫn đến file idioms_dataset.tsv
+IDIOM_FILE = "idioms_dataset.tsv"
+
+# Xử lý lệnh /findidiom many word
+@bot.message_handler(commands=["findidiom"])
+def find_idiom(message):
+    query = message.text[len("/findidiom"):].strip().lower()
+    if not query:
+        bot.reply_to(message, "❗ Hãy nhập cụm từ cần tìm idiom. Ví dụ: /findidiom many word")
+        return
+
+    results = []
+    with open(IDIOM_FILE, "r", encoding="utf-8") as f:
+        reader = csv.DictReader(f, delimiter="\t")
+        for row in reader:
+            idiom = row["Idiom"].strip()
+            if query in idiom.lower():
+                # Tách định nghĩa và ví dụ thành từng dòng
+                definitions = "\n".join(f"- {item.strip()}" for item in row["Definition"].split("|"))
+                examples = "\n".join(f"- {item.strip()}" for item in row["Examples"].split("|"))
+
+                result_text = (
+                    f"<b>🔍 Idiom:</b> <i>{idiom}</i>\n"
+                    f"<b>📘 Meaning:</b>\n{definitions}\n"
+                    f"<b>💬 Example:</b>\n{examples}"
+                )
+                results.append(result_text)
+
+    if results:
+        for result in results:
+            bot.send_message(message.chat.id, result, parse_mode="HTML")
+    else:
+        bot.reply_to(message, "😕 Không tìm thấy idiom nào chứa cụm từ đó.")
+
 
 # Tải dữ liệu idioms
 IDIOMS = []
@@ -135,23 +170,14 @@ def send_question_idiom(chat_id, user_id):
         markup.add(InlineKeyboardButton(opt, callback_data=f"idiom_{user_id}_{opt}"))
 
     # Escape markdown trong câu hỏi
-    question_text = escape_markdown(q['Question'])
+    question_text = (q['Question'])
 
     bot.send_message(chat_id,
-                     f"*ID:* {escape_markdown(q['idiom_id'])}\n*Question:* {question_text}",
-                     parse_mode="Markdown",
+                     f"<b>ID:</b> {(q['idiom_id'])}\n<b>Question:</b> {question_text}",
+                     parse_mode="HTML",
                      reply_markup=markup)
 
 
-# Hàm escape Markdown
-def escape_markdown(text):
-    """
-    Escape các ký tự đặc biệt để tránh lỗi Markdown.
-    Nếu text không phải chuỗi, chuyển thành chuỗi.
-    """
-    if not isinstance(text, str):
-        text = str(text) if text is not None else ""
-    return re.sub(r'([_*\[\]()~`>#+=|{}.!-])', r'\\\1', text)
 
 # Xử lý khi người dùng chọn đáp án
 @bot.callback_query_handler(func=lambda call: call.data.startswith("idiom_"))
@@ -176,19 +202,22 @@ def handle_answer_callback_idiom(call):
     total = state['score'] + state['wrong']
     rate = round(state['score'] / total * 100) if total > 0 else 0
 
+    # Tách định nghĩa thành từng dòng bắt đầu bằng "- "
+    definition_lines = '\n'.join(f"- {line.strip()}" for line in q['Definition'].split('|') if line.strip())
+
     reply = (
         f"{result}\n"
-        f"*Đáp án đúng:* {escape_markdown(correct)}\n"
-        f"*Bạn chọn:* {escape_markdown(chosen)}\n"
-        f"*Ví dụ:* {escape_markdown(q['Examples'])}\n"
-        f"*Định nghĩa:* {escape_markdown(q['Definition'])}\n\n"
+        f"<b>Right Answer:</b> {(correct)}\n"
+        f"<b>Your Answer:</b> {(chosen)}\n"
+        f"<b>Example:</b> {(q['Examples'])}\n"
+        f"<b>Meaning:</b>\n{definition_lines}\n\n"
         f"🎯 Đúng: {state['score']} | ❌ Sai: {state['wrong']} | Tỷ lệ: {rate}%"
     )
 
     bot.edit_message_reply_markup(chat_id=call.message.chat.id,
                                   message_id=call.message.message_id,
                                   reply_markup=None)
-    bot.send_message(call.message.chat.id, reply, parse_mode="Markdown")
+    bot.send_message(call.message.chat.id, reply, parse_mode="HTML")
 
     state['index'] += 1
     send_question_idiom(call.message.chat.id, user_id)
@@ -247,7 +276,7 @@ def handle_noti(message):
             return
         text_to_send = args[3]
         success = 0
-        for user_id in user_dicts.keys():
+        for user_id in recorded_user_ids:
             try:
                 bot.send_message(user_id, text_to_send)
                 success += 1
@@ -960,14 +989,19 @@ def handle_help(message):
 - Trộn đáp án, hiển thị kết quả sau mỗi câu  
 - Thống kê tổng số đúng/sai, tỉ lệ %
 ───────────────────
-"`/testidiom` – Kiểm tra toàn bộ idioms.\n"
-"`/testidiom 20-30` – Kiểm tra idioms từ ID 20 đến 30.\n\n"
-"📌 Trong quá trình làm bài:\n"
-"- Mỗi câu sẽ có 4 lựa chọn, chọn đúng idiom phù hợp với câu hỏi.\n"
-"- Sau khi hoàn thành, hệ thống sẽ hiển thị kết quả đúng/sai và tỷ lệ phần trăm.\n\n"
-"👉 Ví dụ:\n"
-"`/testidiom`\n"
-"`/testidiom 12-25`"
+*📚 Hướng dẫn sử dụng bot kiểm tra Idioms*
+*Lệnh chính:*
+- `/testidiom` — Kiểm tra toàn bộ bộ idioms
+- `/testidiom 10-20` — Kiểm tra idioms từ dòng 10 đến dòng 20
+- `/findidiom từ khóa` — Tìm idiom có chứa từ khóa (ví dụ: `/findidiom take over`)
+*Định dạng dữ liệu idioms:*
+- `Idiom` — Cụm thành ngữ
+- `Definition` — Định nghĩa (nhiều dòng, cách nhau bởi dấu |)
+- `Examples` — Ví dụ (nhiều dòng, cách nhau bởi dấu |)
+*Một số lưu ý:*
+- Định nghĩa và ví dụ sẽ được hiển thị theo từng dòng danh sách
+- Nếu không nhập khoảng dòng, mặc định kiểm tra toàn bộ
+
 
 ───────────────────
 🎧 *ÂM THANH*  
