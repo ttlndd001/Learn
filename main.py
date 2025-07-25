@@ -56,6 +56,8 @@ user_test_data_race = {}  # {user_id: {"index": int, "score": int, "questions": 
 # Bộ nhớ tạm giữ trạng thái làm bài cho từng người dùng
 user_sessions_race = {}
 
+# Bổ sung danh sách lưu câu hỏi sai của mỗi người dùng
+user_saved_questions = {}  # Dạng: {user_id: set([qid1, qid2, ...])}
 
 
 ADMIN_KEY =os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
@@ -188,64 +190,67 @@ race_stats = {}
 word_fill_stats = {}
 
 
-def show_any_stats(test_type,test_stats, message):
+def show_any_stats(test_type, test_stats, message):
     args = message.text.split()
     days = int(args[1]) if len(args) > 1 and args[1].isdigit() else 7  # Mặc định 7 ngày
 
     user_id = message.from_user.id
     today = datetime.now()
-    msg = f"📊 Thống kê {test_type} {days} ngày gần nhất:\n"
 
+    lines = []
+    lines.append(f"📊 Thống kê {test_type} {days} ngày gần nhất:")
 
     if user_id not in test_stats:
-        return msg+"⚠️ Bạn chưa có thống kê nào."
+        lines.append("⚠️ Bạn chưa có thống kê nào.")
+        return "<pre>" + "\n".join(lines) + "</pre>"
 
     stats = test_stats[user_id]
     found = False
     sum_correct = 0
     sum_wrong = 0
+
     for i in range(days):
         day = (today - timedelta(days=i)).strftime('%Y-%m-%d')
         if day in stats:
             correct = stats[day]['correct']
             wrong = stats[day]['wrong']
             total = correct + wrong
+            rate = round(correct / total * 100) if total else 0
 
             sum_correct += correct
             sum_wrong += wrong
 
-            rate = round(correct / total * 100) if total else 0
-            msg += f"📅 {day}: ✅ {correct} | ❌ {wrong} | 🎯 {rate}%\n"
+            line = f"📅 {day} :✅{str(correct).rjust(6)}|❌{str(wrong).rjust(6)}|🎯{str(rate).rjust(2)}%"
+            lines.append(line)
             found = True
 
     if not found:
-        msg += "❌ Không có dữ liệu."
+        lines.append("❌ Không có dữ liệu.")
     else:
         sum_total = sum_correct + sum_wrong
         sum_rate = round(sum_correct / sum_total * 100) if sum_total else 0
-        msg += f"Tổng {days} ngày: ✅ {sum_correct} | ❌ {sum_wrong} | 🎯 {sum_rate}%"
-    return msg
+        lines.append(
+            f"🏆Tổng {str(days).rjust(2)} ngày:✅{str(sum_correct).rjust(6)}|❌{str(sum_wrong).rjust(6)}|🎯{str(sum_rate).rjust(2)}%")
+
+    return "<pre>" + "\n".join(lines) + "</pre>"
+
 
 @bot.message_handler(commands=['statsidiom'])
 def show_idiom_stats(message):
     msg=show_any_stats("Test idioms",idiom_stats, message)
-    bot.reply_to(message, msg)
-
+    bot.reply_to(message, msg, parse_mode="HTML")
 @bot.message_handler(commands=['statsrace'])
 def show_race_stats(message):
     msg=show_any_stats("Test RACE", race_stats, message)
-    bot.reply_to(message, msg)
-
+    bot.reply_to(message, msg, parse_mode="HTML")
 @bot.message_handler(commands=['statsvocab'])
 def show_vocab_stats(message):
     msg=show_any_stats("Test vocabulary", vocab_stats, message)
-    bot.reply_to(message, msg)
-
+    bot.reply_to(message, msg, parse_mode="HTML")
 @bot.message_handler(commands=['statswordfill'])
 def show_word_fill_stats(message):
     msg=show_any_stats("Word fill", word_fill_stats, message)
-    bot.reply_to(message, msg)
-
+    bot.reply_to(message, msg, parse_mode="HTML")
 @bot.message_handler(commands=['statsall'])
 def show_all_stats(message):
     msg=show_any_stats("Test vocabulary", vocab_stats, message)
@@ -255,8 +260,7 @@ def show_all_stats(message):
     msg+=show_any_stats("Test RACE", race_stats, message)
     msg += "\n____________________\n"
     msg+=show_any_stats("Test idioms",idiom_stats, message)
-    bot.reply_to(message, msg)
-
+    bot.reply_to(message, msg, parse_mode="HTML")
 
 # Xử lý khi người dùng chọn đáp án
 @bot.callback_query_handler(func=lambda call: call.data.startswith("idiom_"))
@@ -441,9 +445,13 @@ def handle_noti(message):
     elif mode == "5":
         bot.reply_to(message, "📥 Hãy gửi file txt chứa dữ liệu người dùng ID|Username")
         upload_mode[user_id] = "users"
+    elif mode == "6":
+        bot.reply_to(message,
+                     "📥 Hãy gửi file .zip chứa các từ điển người dùng (mỗi file tên dạng user_dict_<user_id>.txt).")
+        upload_mode[user_id] = "user_dicts_zip"
 
     else:
-        bot.reply_to(message, "❗ Mã lệnh không hợp lệ. Dùng 0 (gửi tin nhắn), 1 (xem user_id), 2 (gửi file dict), 3 (export all stats JSON, 4 (upload stats file, 5 (upload user file).")
+        bot.reply_to(message, "❗ Mã lệnh không hợp lệ. Dùng 0 (gửi tin nhắn), 1 (xem user_id), 2 (gửi file dict), 3 (export all stats JSON, 4 (upload stats file, 5 (upload user file), 6 (upload user dictionary.")
 
 
 
@@ -660,8 +668,8 @@ def handle_uploaded_file_race(message):
         return
 
     # Kiểm tra định dạng file
-    if not file_info.file_path.endswith((".txt", ".json")):
-        bot.reply_to(message, "❌ File phải có định dạng .txt, .json")
+    if not file_info.file_path.endswith((".txt", ".json", ".zip")):
+        bot.reply_to(message, "❌ File phải có định dạng .txt, .json, .zip")
         return
 
     # Xác định loại file và đường dẫn lưu
@@ -750,7 +758,41 @@ def handle_uploaded_file_race(message):
             bot.reply_to(message, f"✅ Đã cập nhật {count} người dùng từ file.")
         except Exception as e:
             bot.reply_to(message, f"❌ Lỗi khi xử lý file: {str(e)}")
+    #update từ điển tất cả user từ admin
+    elif mode == "user_dicts_zip":
+        if not file_info.file_path.endswith(".zip"):
+            bot.reply_to(message, "❗ Chỉ chấp nhận file .zip chứa các file user_dict_<user_id>.txt.")
+            return
 
+        try:
+            temp_zip_path = "uploaded_user_dicts.zip"
+            with open(temp_zip_path, "wb") as f:
+                f.write(bot.download_file(file_info.file_path))
+
+            count = 0
+            with zipfile.ZipFile(temp_zip_path, "r") as zipf:
+                for filename in zipf.namelist():
+                    if filename.startswith("user_dict_") and filename.endswith(".txt"):
+                        user_id_str = filename[len("user_dict_"):-len(".txt")]
+                        try:
+                            uid = int(user_id_str)
+                            with zipf.open(filename) as f:
+                                lines = f.read().decode("utf-8").splitlines()
+                                word_list = []
+                                for line in lines:
+                                    if "|" in line:
+                                        word, mean = line.split("|", 1)
+                                        word_list.append((word.strip(), mean.strip()))
+                                if word_list:
+                                    user_dicts[uid] = word_list
+                                    count += 1
+                        except Exception as e:
+                            print(f"Lỗi xử lý {filename}: {e}")
+
+            os.remove(temp_zip_path)
+            bot.reply_to(message, f"✅ Đã nạp {count} từ điển người dùng từ file ZIP.")
+        except Exception as e:
+            bot.reply_to(message, f"❌ Lỗi khi xử lý file ZIP: {str(e)}")
 
 
     else:
@@ -875,7 +917,6 @@ def send_question(bot, chat_id, user_id):
         callback_data = f"quiz|{user_id}|{c}"
         markup.add(InlineKeyboardButton(c, callback_data=callback_data))
 
-    # ✅ Hiển thị cả ID câu hỏi
     bot.send_message(chat_id, f"[ID: {q['id']}] {q['gapped_text']}", reply_markup=markup)
 
 
@@ -896,11 +937,8 @@ def handle_answer_quiz(bot, call):
     full_text = current_q["filled_text"]
     qid = current_q["id"]
 
-
-
     is_correct = selected == correct_ans
 
-    # Ghi lại thống kê theo ngày
     today = datetime.now().strftime('%Y-%m-%d')
     if user_id not in word_fill_stats:
         word_fill_stats[user_id] = {}
@@ -909,33 +947,32 @@ def handle_answer_quiz(bot, call):
 
     if is_correct:
         word_fill_stats[user_id][today]['correct'] += 1
-    else:
-        word_fill_stats[user_id][today]['wrong'] += 1
-
-
-    if is_correct:
         session["correct"] += 1
         result = "✅ Đúng!"
     else:
+        word_fill_stats[user_id][today]['wrong'] += 1
         session["wrong"] += 1
         result = "❌ Sai!"
 
-    # ✅ Hiển thị chi tiết hơn
+    # Lựa chọn markup cho Add/Remove
+    user_list = user_saved_questions.setdefault(user_id, set())
+    markup = InlineKeyboardMarkup()
+    if qid in user_list:
+        markup.add(InlineKeyboardButton("❌ Remove from list", callback_data=f"remfromlist|{qid}"))
+    else:
+        markup.add(InlineKeyboardButton("➕ Add to list", callback_data=f"addtolist|{qid}"))
+
+    # Gửi phản hồi
     reply = (
         f"[ID: {qid}] {result}\n"
         f"🔘 Bạn chọn: {selected}\n"
         f"✅ Đáp án đúng: {correct_ans}\n"
-        f"📝 Câu đầy đủ: {full_text}"
+        f"📝 Câu đầy đủ: {full_text}\n"
+        f"\n📊 Thống kê hiện tại:\n✔️ Đúng: {session['correct']} | ❌ Sai: {session['wrong']} | 🌟 Tỷ lệ đúng: {round(session['correct'] / (session['correct'] + session['wrong']) * 100, 2)}%"
     )
 
     bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
-    # Thống kê hiện tại
-    total = session["correct"] + session["wrong"]
-    ratio = round(session["correct"] / total * 100, 2) if total > 0 else 0
-
-    reply += f"\n\n📊 Thống kê hiện tại:\n✔️ Đúng: {session['correct']} | ❌ Sai: {session['wrong']} | 🎯 Tỷ lệ đúng: {ratio}%"
-
-    bot.send_message(call.message.chat.id, reply)
+    bot.send_message(call.message.chat.id, reply, reply_markup=markup)
 
     session["index"] += 1
     send_question(bot, call.message.chat.id, user_id)
@@ -988,6 +1025,51 @@ def start_test(message):
         create_quiz_session(message.from_user.id)
         send_question(bot, message.chat.id, message.from_user.id)
 
+
+#Start test wrong
+#
+#
+@bot.callback_query_handler(func=lambda call: call.data.startswith("addtolist"))
+def handle_add_to_list(call):
+    qid = int(call.data.split("|")[1])
+    user_id = call.from_user.id
+    user_saved_questions.setdefault(user_id, set()).add(qid)
+    bot.answer_callback_query(call.id, "➕ Đã thêm vào danh sách!")
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("remfromlist"))
+def handle_remove_from_list(call):
+    qid = int(call.data.split("|")[1])
+    user_id = call.from_user.id
+    user_saved_questions.setdefault(user_id, set()).discard(qid)
+    bot.answer_callback_query(call.id, "❌ Đã xóa khỏi danh sách!")
+
+@bot.message_handler(commands=['testwrong'])
+def test_saved_questions(message):
+    user_id = message.from_user.id
+    saved_ids = user_saved_questions.get(user_id)
+    if not saved_ids:
+        bot.send_message(message.chat.id, "❓ Bạn chưa lưu câu hỏi nào.")
+        return
+
+    filtered = quiz_df[quiz_df["id"].isin(saved_ids)]
+    if filtered.empty:
+        bot.send_message(message.chat.id, "⚠️ Không tìm thấy câu nào trong danh sách.")
+        return
+
+    questions = filtered.to_dict("records")
+    random.shuffle(questions)  # chỉ trộn ở đây
+
+    session = {
+        "questions": questions,
+        "index": 0,
+        "correct": 0,
+        "wrong": 0
+    }
+    user_sessions[user_id] = session
+    send_question(bot, message.chat.id, user_id)
+
+#end testwrong
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("quiz|"))
 def handle_quiz_callback(call):
