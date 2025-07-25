@@ -36,7 +36,7 @@ bot = telebot.TeleBot(API_KEY)
 # Dữ liệu người dùng
 user_data = {}
 
-#record_score
+#record score mode or not
 score_record_state = True
 
 upload_mode = {}  # Ghi nhớ người dùng đang chuẩn bị upload loại nào
@@ -445,16 +445,33 @@ def handle_noti(message):
         except Exception as e:
             bot.reply_to(message, f"❌ Lỗi khi xuất dữ liệu: {e}")
     elif mode == "4":
+        try:
+            json_data = {str(k): list(v) for k, v in user_saved_questions.items()}
+            json_file = "user_saved_questions.json"
+            with open(json_file, "w", encoding="utf-8") as f:
+                json.dump(json_data, f, ensure_ascii=False, indent=2)
+
+            with open(json_file, "rb") as f:
+                bot.send_document(message.chat.id, f)
+            os.remove(json_file)
+
+        except Exception as e:
+            bot.reply_to(message, f"❌ Lỗi khi xuất dữ liệu saved question: {e}")
+
+    elif mode == "5":
         bot.reply_to(message, "📥 Hãy gửi file JSON chứa dữ liệu thống kê (idiom, vocab, race, word_fill).")
         upload_mode[user_id] = "stats"
-    elif mode == "5":
+    elif mode == "6":
         bot.reply_to(message, "📥 Hãy gửi file txt chứa dữ liệu người dùng ID|Username")
         upload_mode[user_id] = "users"
-    elif mode == "6":
+    elif mode == "7":
         bot.reply_to(message,
                      "📥 Hãy gửi file .zip chứa các từ điển người dùng (mỗi file tên dạng user_dict_<user_id>.txt).")
         upload_mode[user_id] = "user_dicts_zip"
-
+    elif mode == "8":
+        bot.reply_to(message,
+                     "📥 Hãy gửi file JSON chứa dữ liệu các câu hỏi đã lưu của tất cả người dùng (user_id,question_id).")
+        upload_mode[user_id] = "user_saved_questions"
     else:
         bot.reply_to(message, "❗ Mã lệnh không hợp lệ. Dùng 0 (gửi tin nhắn), 1 (xem user_id), 2 (gửi file dict), 3 (export all stats JSON, 4 (upload stats file, 5 (upload user file), 6 (upload user dictionary.")
 
@@ -802,6 +819,32 @@ def handle_uploaded_file_race(message):
         except Exception as e:
             bot.reply_to(message, f"❌ Lỗi khi xử lý file ZIP: {str(e)}")
 
+    elif mode == "user_saved_questions":
+        file_info = bot.get_file(message.document.file_id)
+        if not file_info.file_path.endswith(".json"):
+            bot.reply_to(message, "❗ Chỉ chấp nhận file .json")
+            return
+
+        downloaded_file = bot.download_file(file_info.file_path)
+
+        # Lưu file tạm
+        temp_filename = f"temp_{message.document.file_name}"
+        with open(temp_filename, 'wb') as f:
+            f.write(downloaded_file)
+
+        try:
+            with open(temp_filename, 'r', encoding='utf-8') as f:
+                json_data = json.load(f)
+
+            # Khôi phục lại biến user_saved_questions: list -> set, str -> int
+            global user_saved_questions
+            user_saved_questions = {int(k): set(v) for k, v in json_data.items()}
+
+            bot.reply_to(message, "✅ Đã nạp lại dữ liệu thành công từ file JSON.")
+        except Exception as e:
+            bot.reply_to(message, f"⚠️ Lỗi khi đọc file: {e}")
+        finally:
+            os.remove(temp_filename)
 
     else:
         bot.reply_to(message, "⚠️ Chế độ upload không hợp lệ. Dùng /upload dict hoặc /upload quiz.")
