@@ -36,6 +36,8 @@ bot = telebot.TeleBot(API_KEY)
 # Dữ liệu người dùng
 user_data = {}
 
+#record_score
+score_record_state = True
 
 upload_mode = {}  # Ghi nhớ người dùng đang chuẩn bị upload loại nào
 
@@ -60,7 +62,7 @@ user_sessions_race = {}
 user_saved_questions = {}  # Dạng: {user_id: set([qid1, qid2, ...])}
 
 
-ADMIN_KEY =os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
+ADMIN_KEY = os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
 
 #ghi lại user_id
 recorded_user_ids = {}
@@ -120,6 +122,9 @@ user_state_idiom = {}
 # Lệnh /testidiom hoặc /testidiom 20-30
 @bot.message_handler(commands=['testidiom'])
 def handle_testidiom_command_idiom(message):
+    global score_record_state
+    score_record_state = True
+
     user_id = message.from_user.id
     text = message.text.strip()
 
@@ -529,6 +534,9 @@ def handle_testrace_race(message_race):
     - /testrace         → chọn ngẫu nhiên high/middle
     - /testrace 0 hoặc 1 → chọn cụ thể middle hoặc high
     """
+    global score_record_state
+    score_record_state = True
+
     args_race = message_race.text.split()
     chat_id_race = message_race.chat.id
 
@@ -946,11 +954,9 @@ def handle_answer_quiz(bot, call):
         word_fill_stats[user_id][today] = {'correct': 0, 'wrong': 0}
 
     if is_correct:
-        word_fill_stats[user_id][today]['correct'] += 1
         session["correct"] += 1
         result = "✅ Đúng!"
     else:
-        word_fill_stats[user_id][today]['wrong'] += 1
         session["wrong"] += 1
         result = "❌ Sai!"
 
@@ -962,6 +968,10 @@ def handle_answer_quiz(bot, call):
     else:
         markup.add(InlineKeyboardButton("➕ Add to list", callback_data=f"addtolist|{qid}"))
 
+    #if we need to record score
+    if score_record_state:
+        key = 'correct' if is_correct else 'wrong'
+        word_fill_stats[user_id][today][key] += 1
     # Gửi phản hồi
     reply = (
         f"[ID: {qid}] {result}\n"
@@ -989,6 +999,8 @@ def build_question_markup(qid, solution, distractors):
 
 @bot.message_handler(commands=['test'])
 def start_test(message):
+    global score_record_state
+    score_record_state = True
     parts = message.text.strip().split()
     if len(parts) == 2:
         arg = parts[1]
@@ -1046,6 +1058,8 @@ def handle_remove_from_list(call):
 
 @bot.message_handler(commands=['testwrong'])
 def test_saved_questions(message):
+    global score_record_state
+    score_record_state=False
     user_id = message.from_user.id
     saved_ids = user_saved_questions.get(user_id)
     if not saved_ids:
@@ -1335,6 +1349,8 @@ def greet(message):
 
 @bot.message_handler(commands=['go'])
 def handle_go(message):
+    global score_record_state
+    score_record_state = True
     chat_id = message.chat.id
     user_id = message.from_user.id
 
