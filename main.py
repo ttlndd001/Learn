@@ -40,8 +40,12 @@ from flask import Flask, request
 import telebot
 import os
 
-API_KEY = os.getenv("B_API")
+API_KEY =os.getenv("B_API")
 bot = telebot.TeleBot(API_KEY)
+
+public_url = "https://nguoiaydh.pythonanywhere.com"  # URL ngrok của bạn
+bot.remove_webhook()
+bot.set_webhook(url=f"{public_url}/{API_KEY}")
 
 app = Flask(__name__)
 
@@ -50,18 +54,7 @@ app = Flask(__name__)
 def start(message):
     bot.reply_to(message, "Bot đã sẵn sàng!")
 
-# Webhook endpoint
-@app.route(f"/{API_KEY}", methods=["POST"])
-def webhook():
-    json_str = request.get_data().decode('utf-8')
-    update = telebot.types.Update.de_json(json_str)
-    bot.process_new_updates([update])
-    return "OK"
 
-if __name__ == "__main__":
-    app.run(port=5000)
-
-bot = telebot.TeleBot(API_KEY)
 
 # Dữ liệu người dùng
 user_data = {}
@@ -1832,3 +1825,10 @@ def handle_answer(call):
     send_next_question(chat_id)
 
 
+# Webhook endpoint
+@app.route(f"/{API_KEY}", methods=["POST"])
+def webhook():
+    json_str = request.get_data().decode('utf-8')
+    update = telebot.types.Update.de_json(json_str)
+    bot.process_new_updates([update])
+    return "OK"
