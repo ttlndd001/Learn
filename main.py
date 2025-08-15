@@ -4,18 +4,14 @@ from datetime import datetime, timedelta
 
 
 import re
-import zipfile
 
 import pandas as pd
 import json
 
 from telebot import apihelper
 
-from keep_alive import keep_alive
 
-keep_alive()
 
-import telebot
 import os
 import random
 import tempfile
@@ -35,12 +31,35 @@ translator = Translator()
 apihelper.ENABLE_MIDDLEWARE = True
 
 
-API_KEY =os.getenv("B_API")
 
 ADMIN_KEY = os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
 
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID")   # ID admin nhận file
 
+from flask import Flask, request
+import telebot
+import os
+
+API_KEY = os.getenv("B_API")
+bot = telebot.TeleBot(API_KEY)
+
+app = Flask(__name__)
+
+# Example handler
+@bot.message_handler(commands=['start'])
+def start(message):
+    bot.reply_to(message, "Bot đã sẵn sàng!")
+
+# Webhook endpoint
+@app.route(f"/{API_KEY}", methods=["POST"])
+def webhook():
+    json_str = request.get_data().decode('utf-8')
+    update = telebot.types.Update.de_json(json_str)
+    bot.process_new_updates([update])
+    return "OK"
+
+if __name__ == "__main__":
+    app.run(port=5000)
 
 bot = telebot.TeleBot(API_KEY)
 
@@ -1813,4 +1832,3 @@ def handle_answer(call):
     send_next_question(chat_id)
 
 
-bot.infinity_polling()
