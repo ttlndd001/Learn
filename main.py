@@ -1,4 +1,5 @@
 import csv
+import shutil
 from datetime import datetime, timedelta
 
 
@@ -22,6 +23,10 @@ from gtts import gTTS
 from collections import defaultdict, deque
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
 from googletrans import Translator
+import zipfile
+import schedule
+import time
+import threading
 #for handle_all_messages
 
 translator = Translator()
@@ -31,6 +36,12 @@ apihelper.ENABLE_MIDDLEWARE = True
 
 
 API_KEY =os.getenv("B_API")
+
+ADMIN_KEY = os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
+
+ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID")   # ID admin nhận file
+
+
 bot = telebot.TeleBot(API_KEY)
 
 # Dữ liệu người dùng
@@ -61,9 +72,6 @@ user_sessions_race = {}
 # Bổ sung danh sách lưu câu hỏi sai của mỗi người dùng
 user_saved_questions = {}  # Dạng: {user_id: set([qid1, qid2, ...])}
 
-
-ADMIN_KEY = os.getenv("ADMIN_API")  # thay bằng key bảo mật bạn muốn
-
 #ghi lại user_id
 recorded_user_ids = {}
 
@@ -75,6 +83,80 @@ recorded_user_ids = {}
 
 # Đường dẫn đến file idioms_dataset.tsv
 IDIOM_FILE = "idioms_dataset.tsv"
+
+
+
+
+
+# ====== GỬI TỰ ĐỘNG CUỐI NGÀY ======
+def daily_job():
+    export_all_data(ADMIN_CHAT_ID)
+
+def run_schedule():
+    schedule.every().day.at("23:59").do(daily_job)
+    while True:
+        schedule.run_pending()
+        time.sleep(60)
+
+threading.Thread(target=run_schedule, daemon=True).start()
+
+# ====== HÀM XUẤT TẤT CẢ DỮ LIỆU ======
+def export_all_data(chat_id):
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    zip_filename = f"{today_str}_all_data.zip"
+
+    with zipfile.ZipFile(zip_filename, 'w') as zipf:
+        # 1. Danh sách user
+        user_file = "recorded_user_ids.txt"
+        with open(user_file, "w", encoding="utf-8") as f:
+            for uid, username in recorded_user_ids.items():
+                f.write(f"{uid}|{username}\n")
+        zipf.write(user_file)
+        os.remove(user_file)
+
+        # 2. Stats JSON
+        stats_data = {
+            "idiom_stats": idiom_stats,
+            "vocab_stats": vocab_stats,
+            "race_stats": race_stats,
+            "word_fill_stats": word_fill_stats
+        }
+        stats_file = "all_stats.json"
+        with open(stats_file, "w", encoding="utf-8") as f:
+            json.dump(stats_data, f, ensure_ascii=False, indent=2)
+        zipf.write(stats_file)
+        os.remove(stats_file)
+
+        # 3. User dicts -> all_user_dicts.zip
+        temp_user_dict_zip = "all_user_dicts.zip"
+        with zipfile.ZipFile(temp_user_dict_zip, 'w') as dict_zip:
+            for user_id, word_list in user_dicts.items():
+                dict_file = f"user_dict_{user_id}.txt"
+                with open(dict_file, "w", encoding="utf-8") as f:
+                    for word, mean in word_list:
+                        f.write(f"{word}|{mean}\n")
+                dict_zip.write(dict_file)
+                os.remove(dict_file)
+        zipf.write(temp_user_dict_zip)
+        os.remove(temp_user_dict_zip)
+
+        # 4. Saved questions
+        saved_q_file = "user_saved_questions.json"
+        json_data = {str(k): list(v) for k, v in user_saved_questions.items()}
+        with open(saved_q_file, "w", encoding="utf-8") as f:
+            json.dump(json_data, f, ensure_ascii=False, indent=2)
+        zipf.write(saved_q_file)
+        os.remove(saved_q_file)
+
+    # Gửi file zip
+    with open(zip_filename, "rb") as f:
+        bot.send_document(chat_id, f)
+    os.remove(zip_filename)
+
+
+
+
+
 
 # Xử lý lệnh /findidiom many word
 @bot.message_handler(commands=["findidiom"])
@@ -377,6 +459,19 @@ def handle_noti(message):
                 print(f"Không gửi được đến {user_id}: {e}")
         bot.reply_to(message, f"✅ Đã gửi tin nhắn đến {success} người dùng.")
 
+    if mode == "00":
+        try:
+            export_all_data(message.chat.id)
+            bot.reply_to(message, "✅ Đã xuất và gửi file dữ liệu tổng hợp.")
+        except Exception as e:
+            bot.reply_to(message, f"❌ Lỗi khi xuất dữ liệu: {e}")
+        return
+
+    elif mode == "01":
+        bot.reply_to(message,
+                     "📥 Hãy gửi file zip chứa dữ liệu tổng")
+        upload_mode[user_id] = "all_data"
+
     #download list user
     elif mode == "1":
         if not recorded_user_ids:
@@ -676,181 +771,156 @@ def convert_outer_keys_to_int(d):
     """
     return {int(k): v for k, v in d.items()}
 
+
+
+# ====== HÀM CẬP NHẬT DỮ LIỆU ======
+
+def update_users_from_txt(file_path):
+    global recorded_user_ids
+    count = 0
+    with open(file_path, "r", encoding="utf-8") as f:
+        for line in f:
+            if "|" in line:
+                uid_str, username = line.strip().split("|", 1)
+                try:
+                    uid = int(uid_str)
+                except ValueError:
+                    uid = uid_str
+                recorded_user_ids[uid] = username.strip()
+                count += 1
+    return count
+
+
+def update_stats_from_json(file_path):
+    global idiom_stats, vocab_stats, race_stats, word_fill_stats
+    with open(file_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    idiom_stats = convert_outer_keys_to_int(data.get("idiom_stats", {}))
+    vocab_stats = convert_outer_keys_to_int(data.get("vocab_stats", {}))
+    race_stats = convert_outer_keys_to_int(data.get("race_stats", {}))
+    word_fill_stats = convert_outer_keys_to_int(data.get("word_fill_stats", {}))
+    #print(f"hehe {word_fill_stats} {datetime.now()}")
+    return True
+
+
+def update_user_dicts_from_zip(file_path):
+    global user_dicts
+    count = 0
+    with zipfile.ZipFile(file_path, "r") as zipf:
+        for filename in zipf.namelist():
+            if filename.startswith("user_dict_") and filename.endswith(".txt"):
+                uid_str = filename[len("user_dict_"):-len(".txt")]
+                try:
+                    uid = int(uid_str)
+                except ValueError:
+                    continue
+                lines = zipf.read(filename).decode("utf-8").splitlines()
+                word_list = []
+                for line in lines:
+                    if "|" in line:
+                        word, mean = line.split("|", 1)
+                        word_list.append((word.strip(), mean.strip()))
+                if word_list:
+                    user_dicts[uid] = word_list
+                    count += 1
+    return count
+
+
+def update_saved_questions_from_json(file_path):
+    global user_saved_questions
+    with open(file_path, "r", encoding="utf-8") as f:
+        json_data = json.load(f)
+    user_saved_questions = {int(k): set(v) for k, v in json_data.items()}
+    return True
+
+# ====== HANDLER XỬ LÝ FILE ======
+
 @bot.message_handler(content_types=['document'])
-def handle_uploaded_file_race(message):
-    """
-    Nhận file người dùng upload và xử lý:
-    - Phân loại: từ điển hoặc bộ câu hỏi tùy theo upload_mode
-    - Lưu file .txt, xóa file cũ nếu có
-    - Cập nhật thông tin tương ứng
-    """
+def handle_uploaded_file(message):
     user_id = message.from_user.id
     file_info = bot.get_file(message.document.file_id)
     mode = upload_mode.get(user_id)
 
     if not mode:
-        bot.reply_to(message, "⚠️ Hãy dùng lệnh /upload dict hoặc /upload quiz trước khi gửi file.")
+        bot.reply_to(message, "⚠️ Hãy dùng lệnh /upload trước khi gửi file.")
         return
 
-    # Kiểm tra định dạng file
-    if not file_info.file_path.endswith((".txt", ".json", ".zip")):
-        bot.reply_to(message, "❌ File phải có định dạng .txt, .json, .zip")
-        return
+    # Tải file tạm
+    temp_filename = f"temp_{message.document.file_name}"
+    with open(temp_filename, 'wb') as f:
+        f.write(bot.download_file(file_info.file_path))
 
-    # Xác định loại file và đường dẫn lưu
-    if mode == "dict":
-        filename = f"user_{user_id}.txt"
-        save_path = os.path.join(UPLOAD_FOLDER_race, filename)
+    try:
+        if mode == "users":
+            count = update_users_from_txt(temp_filename)
+            bot.reply_to(message, f"✅ Đã cập nhật {count} người dùng.")
 
-        # Xóa file từ điển cũ nếu có
-        if user_id in user_file_path:
-            try:
-                os.remove(user_file_path[user_id])
-            except Exception:
-                pass
+        elif mode == "stats":
+            update_stats_from_json(temp_filename)
+            bot.reply_to(message, "✅ Đã cập nhật thống kê thành công.")
 
-        # Tải file mới và cập nhật
-        downloaded_file = bot.download_file(file_info.file_path)
-        with open(save_path, 'wb') as f:
-            f.write(downloaded_file)
+        elif mode == "user_dicts_zip":
+            count = update_user_dicts_from_zip(temp_filename)
+            bot.reply_to(message, f"✅ Đã cập nhật {count} từ điển người dùng.")
+
+        elif mode == "user_saved_questions":
+            update_saved_questions_from_json(temp_filename)
+            bot.reply_to(message, "✅ Đã cập nhật câu hỏi đã lưu.")
+
+        elif mode == "all_data":
+            with zipfile.ZipFile(temp_filename, "r") as zipf:
+                extracted_dir = "temp_all_data"
+                zipf.extractall(extracted_dir)
+
+                missing_files = []
+                count_users = count_dicts = 0
+
+                # Cập nhật users
+                users_file = os.path.join(extracted_dir, "recorded_user_ids.txt")
+                if os.path.exists(users_file):
+                    count_users = update_users_from_txt(users_file)
+                else:
+                    missing_files.append("recorded_user_ids.txt")
+
+                # Cập nhật thống kê
+                stats_file = os.path.join(extracted_dir, "all_stats.json")
+                if os.path.exists(stats_file):
+                    update_stats_from_json(stats_file)
+                else:
+                    missing_files.append("all_stats.json")
+
+                # Cập nhật từ điển user
+                dicts_zip_path = os.path.join(extracted_dir, "all_user_dicts.zip")
+                if os.path.exists(dicts_zip_path):
+                    count_dicts = update_user_dicts_from_zip(dicts_zip_path)
+                else:
+                    missing_files.append("all_user_dicts.zip")
+
+                # Cập nhật câu hỏi đã lưu
+                saved_q_file = os.path.join(extracted_dir, "user_saved_questions.json")
+                if os.path.exists(saved_q_file):
+                    update_saved_questions_from_json(saved_q_file)
+                else:
+                    missing_files.append("user_saved_questions.json")
+
+            # Tạo thông báo kết quả
+            result_msg = f"✅ Đã cập nhật dữ liệu:\n👤 {count_users} users\n📚 {count_dicts} từ điển\n📊 Thống kê + câu hỏi đã lưu."
+            if missing_files:
+                result_msg += "\n⚠️ Thiếu các file: " + ", ".join(missing_files)
+
+            bot.reply_to(message, result_msg)
 
 
-        user_file_path[user_id] = save_path
-        current_dicts[user_id] = load_dict(save_path)
-        dict_names[user_id] = filename
-        bot.reply_to(message, "✅ Đã nhận file và sử dụng làm từ điển chính!")
+        else:
+            bot.reply_to(message, "⚠️ Mode upload không hợp lệ.")
 
-        # Tải file mới và cập nhật
-        downloaded_file = bot.download_file(file_info.file_path)
-        with open(save_path, 'wb') as f:
-            f.write(downloaded_file)
-
-
-        # Lưu tạm để xử lý sau khi người dùng chọn "Có / Không"
-        temp_uploaded_dict[user_id] = load_dict(save_path)
-
-        # Gửi 2 nút Có / Không
-        markup = InlineKeyboardMarkup()
-        markup.add(
-            InlineKeyboardButton("✅ Có", callback_data=f"merge_dict_yes_{user_id}"),
-            InlineKeyboardButton("❌ Không", callback_data=f"merge_dict_no_{user_id}")
-        )
-        bot.send_message(user_id,
-                         "📥 File từ điển đã được đọc.\nBạn có muốn GỘP nội dung vào danh sách hiện tại không?",
-                         reply_markup=markup)
-
-        bot.reply_to(message, "✅ Đã nhận file và sử dụng làm bộ câu hỏi!")
-
-    elif mode == "stats":
-        file_info = bot.get_file(message.document.file_id)
-        if not file_info.file_path.endswith(".json"):
-            bot.reply_to(message, "❗ Chỉ chấp nhận file .json")
-            return
-
-        downloaded_file = bot.download_file(file_info.file_path)
-        try:
-            data = json.loads(downloaded_file.decode('utf-8'))
-
-            global idiom_stats, vocab_stats, race_stats, word_fill_stats
-
-            idiom_stats = convert_outer_keys_to_int(data.get("idiom_stats", {}))
-            vocab_stats = convert_outer_keys_to_int(data.get("vocab_stats", {}))
-            race_stats = convert_outer_keys_to_int(data.get("race_stats", {}))
-            word_fill_stats = convert_outer_keys_to_int(data.get("word_fill_stats", {}))
-
-            bot.reply_to(message, "✅ Đã cập nhật dữ liệu thành công từ file JSON!")
-        except Exception as e:
-            bot.reply_to(message, f"❌ Lỗi khi xử lý file: {str(e)}")
-    elif mode == "users":
-        if not file_info.file_path.endswith(".txt"):
-            bot.reply_to(message, "❗ Chỉ chấp nhận file .txt chứa danh sách user_id|username.")
-            return
-
-        downloaded_file = bot.download_file(file_info.file_path)
-        try:
-            lines = downloaded_file.decode("utf-8").splitlines()
-            count = 0
-            for line in lines:
-                if "|" in line:
-                    user_id_str, username = line.strip().split("|", 1)
-                    try:
-                        user_id = int(user_id_str)
-                    except ValueError:
-                        user_id = user_id_str  # fallback: giữ nguyên dạng string
-                    recorded_user_ids[user_id] = username.strip()
-                    count += 1
-
-            bot.reply_to(message, f"✅ Đã cập nhật {count} người dùng từ file.")
-        except Exception as e:
-            bot.reply_to(message, f"❌ Lỗi khi xử lý file: {str(e)}")
-    #update từ điển tất cả user từ admin
-    elif mode == "user_dicts_zip":
-        if not file_info.file_path.endswith(".zip"):
-            bot.reply_to(message, "❗ Chỉ chấp nhận file .zip chứa các file user_dict_<user_id>.txt.")
-            return
-
-        try:
-            temp_zip_path = "uploaded_user_dicts.zip"
-            with open(temp_zip_path, "wb") as f:
-                f.write(bot.download_file(file_info.file_path))
-
-            count = 0
-            with zipfile.ZipFile(temp_zip_path, "r") as zipf:
-                for filename in zipf.namelist():
-                    if filename.startswith("user_dict_") and filename.endswith(".txt"):
-                        user_id_str = filename[len("user_dict_"):-len(".txt")]
-                        try:
-                            uid = int(user_id_str)
-                            with zipf.open(filename) as f:
-                                lines = f.read().decode("utf-8").splitlines()
-                                word_list = []
-                                for line in lines:
-                                    if "|" in line:
-                                        word, mean = line.split("|", 1)
-                                        word_list.append((word.strip(), mean.strip()))
-                                if word_list:
-                                    user_dicts[uid] = word_list
-                                    count += 1
-                        except Exception as e:
-                            print(f"Lỗi xử lý {filename}: {e}")
-
-            os.remove(temp_zip_path)
-            bot.reply_to(message, f"✅ Đã nạp {count} từ điển người dùng từ file ZIP.")
-        except Exception as e:
-            bot.reply_to(message, f"❌ Lỗi khi xử lý file ZIP: {str(e)}")
-
-    elif mode == "user_saved_questions":
-        file_info = bot.get_file(message.document.file_id)
-        if not file_info.file_path.endswith(".json"):
-            bot.reply_to(message, "❗ Chỉ chấp nhận file .json")
-            return
-
-        downloaded_file = bot.download_file(file_info.file_path)
-
-        # Lưu file tạm
-        temp_filename = f"temp_{message.document.file_name}"
-        with open(temp_filename, 'wb') as f:
-            f.write(downloaded_file)
-
-        try:
-            with open(temp_filename, 'r', encoding='utf-8') as f:
-                json_data = json.load(f)
-
-            # Khôi phục lại biến user_saved_questions: list -> set, str -> int
-            global user_saved_questions
-            user_saved_questions = {int(k): set(v) for k, v in json_data.items()}
-
-            bot.reply_to(message, "✅ Đã nạp lại dữ liệu thành công từ file JSON.")
-        except Exception as e:
-            bot.reply_to(message, f"⚠️ Lỗi khi đọc file: {e}")
-        finally:
-            os.remove(temp_filename)
-
-    else:
-        bot.reply_to(message, "⚠️ Chế độ upload không hợp lệ. Dùng /upload dict hoặc /upload quiz.")
-
-    # Xóa chế độ upload sau khi xử lý xong
-    upload_mode.pop(user_id, None)
+    except Exception as e:
+        bot.reply_to(message, f"❌ Lỗi khi xử lý: {e}")
+    finally:
+        os.remove(temp_filename)
+        if extracted_dir and os.path.exists(extracted_dir):
+            shutil.rmtree(extracted_dir)  # Xoá thư mục tạm
+        upload_mode.pop(user_id, None)
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("merge_dict_"))
 def handle_merge_dict_response(call):
